@@ -40,6 +40,25 @@ def stop(message):
     games.pop(message.from_user.id, None)
     bot.send_message(message.chat.id, "Игра остановлена. Напиши /start чтобы начать заново.")
 
+@bot.message_handler(commands=['help'])
+def help_command(message):
+    bot.send_message(
+        message.chat.id,
+        "🎮 *Как играть:*\n\n"
+        "1. Нажми /start\n"
+        "2. Загадай число от 1 до 1000\n"
+        "3. Отвечай на вопросы кнопками:\n"
+        "   • *Да* — число больше\n"
+        "   • *Нет* — число меньше\n"
+        "   • *Равно* — бот угадал\n\n"
+        "Я угадаю за 10 вопросов или меньше!\n\n"
+        "Команды:\n"
+        "/start — новая игра\n"
+        "/stop — остановить игру\n"
+        "/help — эта справка",
+        parse_mode="Markdown"
+    )
+
 @bot.callback_query_handler(func=lambda call: True)
 def handle(call):
     uid = call.from_user.id
