@@ -9,6 +9,37 @@ TOKEN = os.environ.get("TELEGRAM_TOKEN")
 bot = telebot.TeleBot(TOKEN)
 
 games = {}
+stats = {}  # uid -> {game: {"played": n, "won": n, "best": n}}
+
+# ---------- Статистика ----------
+
+def get_stats(uid):
+    return stats.setdefault(uid, {
+        "guess": {"played": 0, "won": 0, "best": None},
+        "anagram": {"played": 0, "won": 0, "best": None},
+        "sea": {"played": 0, "won": 0, "best": None},
+    })
+
+def record_start(uid, game):
+    s = get_stats(uid)[game]
+    s["played"] += 1
+
+def record_win(uid, game, score=None):
+    s = get_stats(uid)[game]
+    s["won"] += 1
+    if score is not None:
+        if s["best"] is None or score < s["best"]:
+            s["best"] = score
+
+def stats_text(uid):
+    s = get_stats(uid)
+    lines = ["📊 *Статистика*", ""]
+    names = {"guess": "🔢 Угадай число", "anagram": "🔤 Анаграммы", "sea": "🚢 Морской бой"}
+    for key, name in names.items():
+        d = s[key]
+        best = d["best"] if d["best"] is not None else "—"
+        lines.append(f"{name}: партий {d['played']}, побед {d['won']}, лучший результат {best}")
+    return "\n".join(lines)
 
 # ---------- Клавиатуры ----------
 
@@ -19,7 +50,10 @@ def main_menu():
         InlineKeyboardButton("🔤 Анаграммы", callback_data="menu_anagram"),
     )
     kb.row(InlineKeyboardButton("🚢 Морской бой", callback_data="menu_seabattle"))
-    kb.row(InlineKeyboardButton("ℹ️ Помощь", callback_data="menu_help"))
+    kb.row(
+        InlineKeyboardButton("📊 Статистика", callback_data="menu_stats"),
+        InlineKeyboardButton("ℹ️ Помощь", callback_data="menu_help"),
+    )
     return kb
 
 def guess_keyboard():
@@ -34,9 +68,10 @@ def guess_keyboard():
 def anagram_keyboard():
     kb = InlineKeyboardMarkup()
     kb.row(
+        InlineKeyboardButton("💡 Подсказка", callback_data="anagram_hint"),
         InlineKeyboardButton("🔁 Другое слово", callback_data="anagram_skip"),
-        InlineKeyboardButton("🏠 Меню", callback_data="menu_main"),
     )
+    kb.row(InlineKeyboardButton("🏠 Меню", callback_data="menu_main"))
     return kb
 
 def again_keyboard(game):
@@ -63,15 +98,19 @@ def sea_keyboard(g):
 # ---------- Угадай число ----------
 
 def start_guess(chat_id, uid):
+    record_start(uid, "guess")
     games[uid] = {"type": "guess", "lo": 1, "hi": 1000, "step": 1}
     mid = (1 + 1000) // 2
     bot.send_message(
         chat_id,
-        f"🎮 Загадай число от 1 до 1000.\n\nШаг 1: Число больше {mid}?",
+        f"🔢 *Угадай число*\n\nЗагадай число от 1 до 1000.\n"
+        f"Я спрашиваю: «Число больше {mid}?»\n"
+        "Жми «Да» или «Нет». Если угадал — жми «Равно».",
+        parse_mode="Markdown",
         reply_markup=guess_keyboard()
     )
 
-# ---------- Анаграммы (слово + подсказка) ----------
+# ---------- Анаграммы ----------
 
 ANAGRAM_WORDS = [
     ("кот", "домашнее животное, ловит мышей"),
@@ -207,24 +246,40 @@ def scramble(word):
 def start_anagram(chat_id, uid):
     word, assoc = random.choice(ANAGRAM_WORDS)
     scrambled = scramble(word)
-    hint_type = random.choice(["first", "last", "len", "assoc"])
-    if hint_type == "first":
-        hint = f"первая буква: {word[0].upper()}"
-    elif hint_type == "last":
-        hint = f"последняя буква: {word[-1].upper()}"
-    elif hint_type == "len":
-        hint = f"в слове {len(word)} букв"
-    else:
-        hint = f"ассоциация: {assoc}"
-
-    games[uid] = {"type": "anagram", "answer": word, "step": 1}
+    record_start(uid, "anagram")
+    games[uid] = {
+        "type": "anagram",
+        "answer": word,
+        "assoc": assoc,
+        "scrambled": scrambled,
+        "hint_level": 0,
+    }
     bot.send_message(
         chat_id,
-        f"🔤 *Анаграмма*\n\nСобери слово из букв:\n`{scrambled}`\n\n"
-        f"💡 Подсказка: {hint}\n\nНапиши ответ в чат.",
+        "🔤 *Анаграмма*\n\n"
+        f"Собери слово из букв: `{scrambled}`\n\n"
+        "Напиши ответ в чат. Нужна помощь — жми «💡 Подсказка».",
         parse_mode="Markdown",
         reply_markup=anagram_keyboard()
     )
+
+def anagram_hint(uid):
+    g = games.get(uid)
+    if not g or g["type"] != "anagram":
+        return "Игра не активна. Нажми /start."
+    word = g["answer"]
+    level = g["hint_level"]
+    if level == 0:
+        g["hint_level"] = 1
+        return f"💡 Подсказка 1/4: в слове *{len(word)}* букв."
+    if level == 1:
+        g["hint_level"] = 2
+        return f"💡 Подсказка 2/4: первая буква — *{word[0].upper()}*."
+    if level == 2:
+        g["hint_level"] = 3
+        return f"💡 Подсказка 3/4: последняя буква — *{word[-1].upper()}*."
+    g["hint_level"] = 4
+    return f"💡 Подсказка 4/4: {g['assoc']}."
 
 # ---------- Морской бой 5×5, 5 кораблей ----------
 
@@ -234,7 +289,7 @@ def new_sea_game():
     return {"type": "sea", "ships": set(ships), "hits": set(), "moves": 0}
 
 def sea_board_text(g):
-    lines = ["🚢 *Морской бой 5×5*", "Найди 5 кораблей за минимум ходов!", ""]
+    lines = ["🚢 *Морской бой 5×5*", "Найди 5 кораблей. Жми на клетки.", ""]
     for r in range(5):
         row = ""
         for c in range(5):
@@ -248,6 +303,7 @@ def sea_board_text(g):
     return "\n".join(lines)
 
 def start_sea(chat_id, uid):
+    record_start(uid, "sea")
     g = new_sea_game()
     games[uid] = g
     bot.send_message(chat_id, sea_board_text(g), parse_mode="Markdown", reply_markup=sea_keyboard(g))
@@ -257,7 +313,7 @@ def start_sea(chat_id, uid):
 def show_menu(chat_id):
     bot.send_message(
         chat_id,
-        "🎮 *Выбери игру:*",
+        "🎮 *Главное меню*\nВыбери игру кнопкой ниже:",
         parse_mode="Markdown",
         reply_markup=main_menu()
     )
@@ -270,14 +326,22 @@ def start(message):
 def help_command(message):
     bot.send_message(
         message.chat.id,
-        "🎮 *Как играть:*\n\n"
-        "🔢 *Угадай число* — загадай число от 1 до 1000, отвечай Да/Нет/Равно.\n"
-        "🔤 *Анаграммы* — собери слово из букв, есть подсказки.\n"
-        "🚢 *Морской бой* — найди 5 кораблей на поле 5×5.\n\n"
-        "Команды:\n"
-        "/start — меню игр\n"
-        "/help — справка\n"
-        "/stop — остановить игру",
+        "ℹ️ *Как играть — по шагам*\n\n"
+        "1️⃣ Нажми /start — появится меню с кнопками.\n"
+        "2️⃣ Нажми кнопку игры.\n\n"
+        "🔢 *Угадай число*\n"
+        "• Загадай число 1–1000.\n"
+        "• Бот спрашивает «больше ли X?».\n"
+        "• Жми «Да» / «Нет» / «Равно».\n\n"
+        "🔤 *Анаграммы*\n"
+        "• Бот даёт перемешанные буквы.\n"
+        "• Напиши слово в чат.\n"
+        "• Застрял — жми «💡 Подсказка» (4 уровня).\n\n"
+        "🚢 *Морской бой*\n"
+        "• Поле 5×5, спрятано 5 кораблей.\n"
+        "• Жми на клетки: 🎯 — попал, 💧 — мимо.\n"
+        "• Найди все 5 — победа.\n\n"
+        "📊 Статистика — в главном меню.",
         parse_mode="Markdown"
     )
 
@@ -295,6 +359,7 @@ def handle_text(message):
         return
     g = games[uid]
     if message.text.strip().lower() == g["answer"]:
+        record_win(uid, "anagram")
         bot.send_message(
             message.chat.id,
             f"✅ Правильно! Слово: *{g['answer']}*",
@@ -303,7 +368,7 @@ def handle_text(message):
         )
         del games[uid]
     else:
-        bot.send_message(message.chat.id, "❌ Не то. Попробуй ещё раз!")
+        bot.send_message(message.chat.id, "❌ Не то. Попробуй ещё раз или жми «💡 Подсказка».")
 
 # ---------- Обработка кнопок ----------
 
@@ -314,12 +379,14 @@ def handle(call):
     data = call.data
     bot.answer_callback_query(call.id)
 
-    # Меню
     if data == "menu_main":
         show_menu(chat_id)
         return
     if data == "menu_help":
         help_command(call.message)
+        return
+    if data == "menu_stats":
+        bot.send_message(chat_id, stats_text(uid), parse_mode="Markdown")
         return
     if data in ("menu_guess", "again_guess"):
         start_guess(chat_id, uid)
@@ -343,6 +410,7 @@ def handle(call):
         elif data == "no":
             g["hi"] = mid - 1
         elif data == "eq":
+            record_win(uid, "guess", g["step"])
             bot.edit_message_text(
                 f"🎯 Твоё число: {mid}!",
                 chat_id,
@@ -363,6 +431,7 @@ def handle(call):
             )
             del games[uid]
         elif g["lo"] == g["hi"]:
+            record_win(uid, "guess", g["step"])
             bot.edit_message_text(
                 f"🎯 Твоё число: {g['lo']}!",
                 chat_id,
@@ -380,7 +449,11 @@ def handle(call):
             )
         return
 
-    # Анаграмма — другое слово
+    # Анаграмма — подсказка / другое слово
+    if data == "anagram_hint":
+        hint = anagram_hint(uid)
+        bot.send_message(chat_id, hint, parse_mode="Markdown")
+        return
     if data == "anagram_skip":
         if uid in games and games[uid]["type"] == "anagram":
             start_anagram(chat_id, uid)
@@ -398,6 +471,7 @@ def handle(call):
         g["hits"].add((r, c))
         g["moves"] += 1
         if g["ships"].issubset(g["hits"]):
+            record_win(uid, "sea", g["moves"])
             bot.edit_message_text(
                 f"🎉 Победа! Все 5 кораблей найдены за {g['moves']} ходов!\n\n" + sea_board_text(g),
                 chat_id,
